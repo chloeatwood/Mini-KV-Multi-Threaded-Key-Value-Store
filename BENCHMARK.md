@@ -1,0 +1,1 @@
+# Benchmark for 1, 4, 16, and 64 concurrent clients with 90%-read/10%-write workload nad 10,000 ops per client. Throughput for each. (Results in a small table. Write 3-5 sentences analyzing observations - does the throughput scale linearly - where does it plateau - why)
