@@ -78,6 +78,58 @@ static void usage(const char *prog) {
         prog);
 }
 
+/* -------- Handling the Client Connection --------------------------------- */
+
+void handle_client(int conn_fd){
+    char buffer[256];
+
+    while(1){
+        int n = read(conn_fd, buffer, sizeof(buffer) - 1);
+
+        if(n <= 0){
+            printf("Client Disconnected\n");
+            break;
+        }
+
+
+        if( n > 0){
+            buffer[n] = '\0';
+            //printf("Client says: %s\n", buffer);
+        }
+
+        if(strcmp(buffer, "QUIT\n") == 0){
+            //Send back to client BYE
+            break;
+        }
+
+        if(strncmp(buffer, "PUT", strlen("PUT")) == 0){
+            //Send back to client OK on successor NOT_FOUND on failure
+            printf("Client says PUT: %s\n", buffer);
+            
+        }
+
+        if(strncmp(buffer, "GET", strlen("GET")) == 0){
+            //Send back to client VALUE ...
+            //Send back to client NOT_FOUND on failure
+            printf("Client says GET: %s\n", buffer);
+        }
+
+        if(strncmp(buffer, "DEL", strlen("DEL")) == 0){
+            //Send back to client OK or NOT_FOUND
+            printf("Client says DEL: %s\n", buffer);
+        }
+
+        if(strcmp(buffer, "STATS\n") == 0){
+            //Send back to client STATS key=2 hits=1 misses=1 puts=2...
+            printf("Client says STATS: %s\n", buffer);
+        }
+
+        memset(buffer, '\0', sizeof(buffer));
+    }
+
+    return;
+}
+
 int main(int argc, char **argv) {
     if (argc < 4 || argc > 5) {
         usage(argv[0]);
@@ -141,9 +193,8 @@ int main(int argc, char **argv) {
 
         int conn = accept(listen_fd, NULL, NULL);
         if(conn < 0){
-            printf("inside conn < 0\n");
             if(errno == EINTR){
-                printf("Ctrl + C Detected. Exiting \n");
+                printf("Ctrl - C Detected. Exiting \n");
                 continue;
             }else{
                 perror("Error - accept\n");
@@ -153,13 +204,12 @@ int main(int argc, char **argv) {
 
         if(conn >= 0){
             printf("Client is connected\n");
+            handle_client(conn);
             close(conn);
+            printf("Client is disconnected\n");
         }
 
         printf("Restarting loop\n");
-
-        //handle_client(conn);
-        close(conn);
      }
 
     close(listen_fd);
