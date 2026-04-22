@@ -134,6 +134,34 @@ int main(int argc, char **argv) {
      * TODO (shutdown): drain queue, join all threads, free everything.
      * ================================================================ */
 
+     //TODO: (Stage 1): Sequential accept loop
+     while(!g_shutdown){
+
+        printf("At start of while loop\n");
+
+        int conn = accept(listen_fd, NULL, NULL);
+        if(conn < 0){
+            printf("inside conn < 0\n");
+            if(errno == EINTR){
+                printf("Ctrl + C Detected. Exiting \n");
+                continue;
+            }else{
+                perror("Error - accept\n");
+                break;
+            }
+        }
+
+        if(conn >= 0){
+            printf("Client is connected\n");
+            close(conn);
+        }
+
+        printf("Restarting loop\n");
+
+        //handle_client(conn);
+        close(conn);
+     }
+
     close(listen_fd);
     return 0;
 }
