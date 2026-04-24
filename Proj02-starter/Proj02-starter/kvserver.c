@@ -27,6 +27,7 @@
 
 static volatile sig_atomic_t g_shutdown = 0;
 
+
 static void sigint_handler(int sig) {
     (void)sig;
     g_shutdown = 1;
@@ -78,6 +79,104 @@ static void usage(const char *prog) {
         prog);
 }
 
+/* -------- Defining Hash Table Functionalities ---------------------------- */
+typedef struct kv_node {
+    char *key;
+    char *value;
+    struct kv_node *next;
+} kv_node_t;
+
+typedef struct kv_table {
+    kv_node_t **buckets;
+    int num_buckets;
+} kv_table_t;
+
+
+static kv_table_t *hashTable;
+
+/*Hash Function*/
+unsigned long hashFunc(const char *str){
+    unsigned long hash = 5381;
+    int c;
+
+    while((c = *str++)){
+        hash = ((hash << 5) + hash) + c;
+    }
+
+    return hash;
+}
+
+/*Put function*/
+void kv_put(kv_table_t *t, const char *key, const char *value){
+    unsigned long h = hashFunc(key);
+    int index = h % t->num_buckets;
+    kv_node_t *current = t->buckets[index];
+
+    while(current){
+        if(strcmp(current->key, key) == 0){
+            free(current->value);
+            current->value = strdup(value);
+            return;
+        }
+
+        current = current->next;
+    }
+
+    kv_node_t *node = malloc(sizeof(kv_node_t));
+    node->key = strdup(key);
+    node->value = strdup(value);
+    node->next = t->buckets[index];
+    t->buckets[index] = node;
+}
+
+
+char *kv_get(kv_table_t *t, const char *key){
+    unsigned long h = hashFunc(key);
+    int index = h % t->num_buckets;
+    kv_node_t *current = t->buckets[index];
+
+    while(current){
+        if(strcmp(current->key, key) == 0){
+            return current->value;
+        }
+        current = current->next;
+    }
+
+    return NULL;
+   
+}
+
+int kv_del(kv_table_t *t, const char *key){
+    unsigned long h = hashFunc(key);
+    int index = h % t->num_buckets;
+    kv_node_t *current = t->buckets[index];
+    kv_node_t *prev = NULL;
+
+    while(current){
+        if(strcmp(current->key, key) == 0){
+            //If head
+            if(prev == NULL){
+                t->buckets[index] = current->next;
+            }
+
+            //If not head
+            else{
+                prev->next = current->next;
+            }
+
+            free(current->key);
+            free(current->value);
+            free(current);
+            return 0;
+        }
+        prev = current;
+        current = current ->next;
+
+    }
+
+    return -1;
+}
+
 /* -------- Handling the Client Connection --------------------------------- */
 
 void handle_client(int conn_fd){
@@ -94,34 +193,76 @@ void handle_client(int conn_fd){
 
         if( n > 0){
             buffer[n] = '\0';
+            buffer[strcspn(buffer, "\r\n")] = 0;
             //printf("Client says: %s\n", buffer);
         }
 
-        if(strcmp(buffer, "QUIT\n") == 0){
+        char *cmd = strtok(buffer, " ");
+
+        if(!cmd){
+            continue;
+        }
+
+        if(strcmp(cmd, "QUIT") == 0){
             //Send back to client BYE
             break;
-        }
-
-        if(strncmp(buffer, "PUT", strlen("PUT")) == 0){
+        }else if(strncmp(cmd, "PUT", strlen("PUT")) == 0){
             //Send back to client OK on successor NOT_FOUND on failure
-            printf("Client says PUT: %s\n", buffer);
+            //printf("Client says PUT\n");
             
-        }
+            char *key = strtok(NULL, " ");
+            char *value = strtok(NULL, " ");
 
-        if(strncmp(buffer, "GET", strlen("GET")) == 0){
+            if(!key || !value){
+                write(conn_fd, "ERROR: Malformed PUT\n", 21);
+                continue;
+            }
+
+            kv_put(hashTable, key, value);
+            write(conn_fd, "OK\n", 3);
+            
+        }else if(strncmp(cmd, "GET", strlen("GET")) == 0){
             //Send back to client VALUE ...
             //Send back to client NOT_FOUND on failure
-            printf("Client says GET: %s\n", buffer);
-        }
+            //printf("Client says GET: \n");
 
-        if(strncmp(buffer, "DEL", strlen("DEL")) == 0){
+            char *key = strtok(NULL, " ");
+
+            if(!key){
+                write(conn_fd, "ERROR: Malformed GET\n", 22);
+                continue;
+            }
+
+            char *value = kv_get(hashTable, key);
+
+            if(value){
+                char response[512];
+                snprintf(response, sizeof(response), "VALUE %s\n", value);
+                write(conn_fd, response, strlen(response));
+            }else{
+                write(conn_fd, "NOT_FOUND\n", 10);
+            }
+
+        }else if(strncmp(cmd, "DEL", strlen("DEL")) == 0){
             //Send back to client OK or NOT_FOUND
-            printf("Client says DEL: %s\n", buffer);
-        }
+            //printf("Client says DEL: \n");
 
-        if(strcmp(buffer, "STATS\n") == 0){
+            char *key = strtok(NULL, " ");
+
+            if(!key){
+                write(conn_fd, "ERROR: Malformed DEL\n", 22);
+                continue;
+            }
+
+            if(kv_del(hashTable, key) == 0){
+                write(conn_fd, "OK\n", 3);
+            }else{
+                write(conn_fd, "NOT_FOUND\n", 10);
+            }
+
+        }else if(strcmp(cmd, "STATS") == 0){
             //Send back to client STATS key=2 hits=1 misses=1 puts=2...
-            printf("Client says STATS: %s\n", buffer);
+            printf("Client says STATS: \n");
         }
 
         memset(buffer, '\0', sizeof(buffer));
@@ -139,6 +280,10 @@ int main(int argc, char **argv) {
     int num_workers  = atoi(argv[2]);
     int num_buckets  = atoi(argv[3]);
     int sweeper_ms   = (argc == 5) ? atoi(argv[4]) : 500;
+
+    hashTable = malloc(sizeof(kv_table_t));
+    hashTable->num_buckets = num_buckets;
+    hashTable->buckets = calloc(num_buckets, sizeof(kv_node_t *));
 
     if (port <= 0 || port > 65535 || num_workers < 1 ||
         num_buckets < 1 || sweeper_ms <= 0) {
