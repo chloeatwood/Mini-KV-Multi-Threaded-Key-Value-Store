@@ -5,6 +5,7 @@
 ## Stages Completed
 
 ### Stage 1 - Sequencial TCP Server
+Current status: TCP server is in loop. Client can connect to server (nc localhost 9000), server can read and detect correct command from client and can detect when client uses Ctrl-C or QUIT and will disconnect from the client and remain within the loop. Implemented Hash table GET, PUT, and DEl. 
 
 ### Stage 2 - Thread Pool and Bounded Work Queue
 
