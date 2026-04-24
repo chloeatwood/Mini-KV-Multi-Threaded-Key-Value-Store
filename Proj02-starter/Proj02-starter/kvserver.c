@@ -26,7 +26,8 @@
 /* -------- Globals ------------------------------------------------------- */
 
 static volatile sig_atomic_t g_shutdown = 0;
-
+static stats_t stats;
+static kv_table_t *hashTable;
 
 static void sigint_handler(int sig) {
     (void)sig;
@@ -79,20 +80,23 @@ static void usage(const char *prog) {
         prog);
 }
 
-/* -------- Defining Hash Table Functionalities ---------------------------- */
-typedef struct kv_node {
-    char *key;
-    char *value;
-    struct kv_node *next;
-} kv_node_t;
+void kv_free(kv_table_t *t){
+    for(int i = 0; i < t->num_buckets; i++){
+        kv_node_t *current = t->buckets[i];
+        while(current){
+            kv_node_t *tmp = current;
+            current = current->next;
+            free(tmp->key);
+            free(tmp->value);
+            free(tmp);
+        }
+    }
 
-typedef struct kv_table {
-    kv_node_t **buckets;
-    int num_buckets;
-} kv_table_t;
+    free(t->buckets);
+    free(t);
+}
 
-
-static kv_table_t *hashTable;
+/* -------- Hash Table Functionalities ---------------------------- */
 
 /*Hash Function*/
 unsigned long hashFunc(const char *str){
@@ -106,30 +110,53 @@ unsigned long hashFunc(const char *str){
     return hash;
 }
 
-/*Put function*/
-void kv_put(kv_table_t *t, const char *key, const char *value){
+/**
+ *Put function
+ * Return 1 if new key added
+ * Return 0 is key updated
+ * Return -1 upon error
+ */
+int kv_put(kv_table_t *t, const char *key, const char *value){
     unsigned long h = hashFunc(key);
     int index = h % t->num_buckets;
     kv_node_t *current = t->buckets[index];
 
+    //Check if key exists
     while(current){
         if(strcmp(current->key, key) == 0){
             free(current->value);
             current->value = strdup(value);
-            return;
+            return 0;
         }
 
         current = current->next;
     }
 
+    //If key does not already exists
     kv_node_t *node = malloc(sizeof(kv_node_t));
+    //Error occured
+    if(!node){
+        return -1;
+    }
+
     node->key = strdup(key);
     node->value = strdup(value);
+
+    //ERROR check
+    if(!node->key || !node->value){
+        free(node->key);
+        free(node->value);
+        free(node);
+        return -1;
+    }
+
     node->next = t->buckets[index];
     t->buckets[index] = node;
+
+    return 1;
 }
 
-
+/*Get function*/
 char *kv_get(kv_table_t *t, const char *key){
     unsigned long h = hashFunc(key);
     int index = h % t->num_buckets;
@@ -146,6 +173,7 @@ char *kv_get(kv_table_t *t, const char *key){
    
 }
 
+/*delete function*/
 int kv_del(kv_table_t *t, const char *key){
     unsigned long h = hashFunc(key);
     int index = h % t->num_buckets;
@@ -180,7 +208,7 @@ int kv_del(kv_table_t *t, const char *key){
 /* -------- Handling the Client Connection --------------------------------- */
 
 void handle_client(int conn_fd){
-    char buffer[256];
+    char buffer[MAX_LINE_LEN];
 
     while(1){
         int n = read(conn_fd, buffer, sizeof(buffer) - 1);
@@ -218,8 +246,21 @@ void handle_client(int conn_fd){
                 continue;
             }
 
-            kv_put(hashTable, key, value);
-            write(conn_fd, "OK\n", 3);
+            int result = kv_put(hashTable, key, value);
+
+            if(result == 1){
+                //new key inserted so increment keys and puts
+                stats.keys++;
+                stats.puts++;
+                write(conn_fd, RESP_OK, strlen(RESP_OK));
+            }else if(result == 0){
+                //Updated already existing key so only increment puts
+                stats.puts++;
+                write(conn_fd, RESP_OK, strlen(RESP_OK));
+            }else{
+                //Twas an error. Don't increment anything
+                write(conn_fd, "PUT DID NOT WORK... WHAT NOW\n", 29);
+            }
             
         }else if(strncmp(cmd, "GET", strlen("GET")) == 0){
             //Send back to client VALUE ...
@@ -238,9 +279,11 @@ void handle_client(int conn_fd){
             if(value){
                 char response[512];
                 snprintf(response, sizeof(response), "VALUE %s\n", value);
+                stats.hits++;
                 write(conn_fd, response, strlen(response));
             }else{
-                write(conn_fd, "NOT_FOUND\n", 10);
+                stats.misses++;
+                write(conn_fd, RESP_NOTFOUND, strlen(RESP_NOTFOUND));
             }
 
         }else if(strncmp(cmd, "DEL", strlen("DEL")) == 0){
@@ -255,14 +298,34 @@ void handle_client(int conn_fd){
             }
 
             if(kv_del(hashTable, key) == 0){
-                write(conn_fd, "OK\n", 3);
+                stats.dels++;
+                stats.keys--;
+                write(conn_fd, RESP_OK, strlen(RESP_OK));
             }else{
-                write(conn_fd, "NOT_FOUND\n", 10);
+                write(conn_fd, RESP_NOTFOUND, strlen(RESP_NOTFOUND));
             }
 
         }else if(strcmp(cmd, "STATS") == 0){
             //Send back to client STATS key=2 hits=1 misses=1 puts=2...
-            printf("Client says STATS: \n");
+            //printf("Client says STATS: \n");
+
+            time_t currentTime = time(NULL);
+            int uptime = (int)(currentTime - stats.start_time);
+
+            char response[512];
+
+            snprintf(response, sizeof(response),
+                "STATS keys=%d hits=%d misses=%d puts=%d dels=%d active_conns=%d uptime_s=%d\n",
+                stats.keys,
+                stats.hits,
+                stats.misses,
+                stats.puts,
+                stats.dels,
+                stats.active_conns,
+                uptime
+            );
+
+            write(conn_fd, response, strlen(response));
         }
 
         memset(buffer, '\0', sizeof(buffer));
@@ -281,9 +344,19 @@ int main(int argc, char **argv) {
     int num_buckets  = atoi(argv[3]);
     int sweeper_ms   = (argc == 5) ? atoi(argv[4]) : 500;
 
+    //Initializing Hash Table
     hashTable = malloc(sizeof(kv_table_t));
     hashTable->num_buckets = num_buckets;
     hashTable->buckets = calloc(num_buckets, sizeof(kv_node_t *));
+
+    //Initializing STATS
+    stats.keys = 0;
+    stats.hits = 0;
+    stats.misses = 0;
+    stats.puts = 0;
+    stats.dels = 0;
+    stats.active_conns = 0;
+    stats.start_time = time(NULL);
 
     if (port <= 0 || port > 65535 || num_workers < 1 ||
         num_buckets < 1 || sweeper_ms <= 0) {
@@ -349,7 +422,9 @@ int main(int argc, char **argv) {
 
         if(conn >= 0){
             printf("Client is connected\n");
+            stats.active_conns++;
             handle_client(conn);
+            stats.active_conns--;
             close(conn);
             printf("Client is disconnected\n");
         }
@@ -358,5 +433,6 @@ int main(int argc, char **argv) {
      }
 
     close(listen_fd);
+    kv_free(hashTable);
     return 0;
 }

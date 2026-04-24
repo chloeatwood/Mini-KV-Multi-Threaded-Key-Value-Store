@@ -37,7 +37,32 @@
  *                 thread function.
  */
 
+/* -------- Structs ------------------------------------------------------- */
+/*Stats*/
+typedef struct {
+    int keys;
+    int hits;
+    int misses;
+    int puts;
+    int dels;
+    int active_conns;
+    time_t start_time;
+} stats_t;
+
+typedef struct kv_node {
+    char *key;
+    char *value;
+    struct kv_node *next;
+} kv_node_t;
+
+typedef struct kv_table {
+    kv_node_t **buckets;
+    int num_buckets;
+} kv_table_t;
+
 /* -------- Function prototypes you will likely want ---------------------- */
+
+
 
 /* Protocol / connection handling (Stage 1) */
 void handle_client(int conn_fd);        /* loop: read line, parse, reply */
@@ -48,5 +73,9 @@ void handle_client(int conn_fd);        /* loop: read line, parse, reply */
 /* int  kv_get(const char *key, char *out_val, size_t out_cap); */
 /* int  kv_put(const char *key, const char *val, int ttl_seconds); */
 /* int  kv_del(const char *key); */
+
+int kv_put(kv_table_t *t, const char *key, const char *value);
+char *kv_get(kv_table_t *t, const char *key);
+int kv_del(kv_table_t *t, const char *key);
 
 #endif /* KV_H */
