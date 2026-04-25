@@ -213,6 +213,8 @@ void handle_client(int conn_fd){
             );
 
             write(conn_fd, response, strlen(response));
+        }else{
+            write(conn_fd, RESP_NOTEXIST, strlen(RESP_NOTEXIST));
         }
 
         memset(buffer, '\0', sizeof(buffer));

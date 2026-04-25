@@ -33,6 +33,7 @@
 #define RESP_OK        "OK\n"
 #define RESP_BYE       "BYE\n"
 #define RESP_NOTFOUND  "NOT_FOUND\n"
+#define RESP_NOTEXIST  "ERROR Command Does Not Exist\n"
 
 /* -------- Your types go here -------------------------------------------- */
 
