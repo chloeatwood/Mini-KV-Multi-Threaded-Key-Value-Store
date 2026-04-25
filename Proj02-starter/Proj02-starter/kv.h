@@ -12,9 +12,19 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <pthread.h>
 
 /* -------- Protocol constants (do NOT change) ---------------------------- */
-
 #define MAX_KEY_LEN    256
 #define MAX_VAL_LEN    256
 #define MAX_LINE_LEN   (MAX_KEY_LEN + MAX_VAL_LEN + 64)  /* + command + ttl */
@@ -77,5 +87,6 @@ void handle_client(int conn_fd);        /* loop: read line, parse, reply */
 int kv_put(kv_table_t *t, const char *key, const char *value);
 char *kv_get(kv_table_t *t, const char *key);
 int kv_del(kv_table_t *t, const char *key);
+void kv_free(kv_table_t *t);
 
 #endif /* KV_H */

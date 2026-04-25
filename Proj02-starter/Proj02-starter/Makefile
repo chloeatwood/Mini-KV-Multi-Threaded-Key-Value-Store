@@ -11,7 +11,7 @@ CC      = gcc
 CFLAGS  = -Wall -Wextra -Wpedantic -std=c11 -O2 -g -pthread
 LDFLAGS = -pthread
 
-SERVER_SRCS = kvserver.c
+SERVER_SRCS = kvserver.c table.c queue.c
 #   Add your own source files here as you create them, e.g.:
 #   SERVER_SRCS += table.c queue.c protocol.c sweeper.c
 

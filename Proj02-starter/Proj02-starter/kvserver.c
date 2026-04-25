@@ -10,24 +10,15 @@
  * Build: run `make` in this directory. See the provided Makefile.
  */
 
-#include <arpa/inet.h>
-#include <errno.h>
-#include <netinet/in.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <unistd.h>
-
 #include "kv.h"
+#include "queue.h"
 
 /* -------- Globals ------------------------------------------------------- */
 
 static volatile sig_atomic_t g_shutdown = 0;
 static stats_t stats;
 static kv_table_t *hashTable;
+static queue_t fifoQueue;
 
 static void sigint_handler(int sig) {
     (void)sig;
@@ -80,129 +71,24 @@ static void usage(const char *prog) {
         prog);
 }
 
-void kv_free(kv_table_t *t){
-    for(int i = 0; i < t->num_buckets; i++){
-        kv_node_t *current = t->buckets[i];
-        while(current){
-            kv_node_t *tmp = current;
-            current = current->next;
-            free(tmp->key);
-            free(tmp->value);
-            free(tmp);
-        }
-    }
 
-    free(t->buckets);
-    free(t);
-}
+void *workerFunction(void *arg){
+    (void)arg;
 
-/* -------- Hash Table Functionalities ---------------------------- */
+    while (1){
+        int conn_fd = dequeue(&fifoQueue);
 
-/*Hash Function*/
-unsigned long hashFunc(const char *str){
-    unsigned long hash = 5381;
-    int c;
-
-    while((c = *str++)){
-        hash = ((hash << 5) + hash) + c;
-    }
-
-    return hash;
-}
-
-/**
- *Put function
- * Return 1 if new key added
- * Return 0 is key updated
- * Return -1 upon error
- */
-int kv_put(kv_table_t *t, const char *key, const char *value){
-    unsigned long h = hashFunc(key);
-    int index = h % t->num_buckets;
-    kv_node_t *current = t->buckets[index];
-
-    //Check if key exists
-    while(current){
-        if(strcmp(current->key, key) == 0){
-            free(current->value);
-            current->value = strdup(value);
-            return 0;
+        if(conn_fd == -1){
+            break;
         }
 
-        current = current->next;
-    }
-
-    //If key does not already exists
-    kv_node_t *node = malloc(sizeof(kv_node_t));
-    //Error occured
-    if(!node){
-        return -1;
-    }
-
-    node->key = strdup(key);
-    node->value = strdup(value);
-
-    //ERROR check
-    if(!node->key || !node->value){
-        free(node->key);
-        free(node->value);
-        free(node);
-        return -1;
-    }
-
-    node->next = t->buckets[index];
-    t->buckets[index] = node;
-
-    return 1;
-}
-
-/*Get function*/
-char *kv_get(kv_table_t *t, const char *key){
-    unsigned long h = hashFunc(key);
-    int index = h % t->num_buckets;
-    kv_node_t *current = t->buckets[index];
-
-    while(current){
-        if(strcmp(current->key, key) == 0){
-            return current->value;
-        }
-        current = current->next;
+        stats.active_conns++;
+        handle_client(conn_fd);
+        stats.active_conns--;
+        close(conn_fd);
     }
 
     return NULL;
-   
-}
-
-/*delete function*/
-int kv_del(kv_table_t *t, const char *key){
-    unsigned long h = hashFunc(key);
-    int index = h % t->num_buckets;
-    kv_node_t *current = t->buckets[index];
-    kv_node_t *prev = NULL;
-
-    while(current){
-        if(strcmp(current->key, key) == 0){
-            //If head
-            if(prev == NULL){
-                t->buckets[index] = current->next;
-            }
-
-            //If not head
-            else{
-                prev->next = current->next;
-            }
-
-            free(current->key);
-            free(current->value);
-            free(current);
-            return 0;
-        }
-        prev = current;
-        current = current ->next;
-
-    }
-
-    return -1;
 }
 
 /* -------- Handling the Client Connection --------------------------------- */
@@ -225,7 +111,8 @@ void handle_client(int conn_fd){
             //printf("Client says: %s\n", buffer);
         }
 
-        char *cmd = strtok(buffer, " ");
+        char *saveptr;
+        char *cmd = strtok_r(buffer, " ", &saveptr);
 
         if(!cmd){
             continue;
@@ -238,8 +125,8 @@ void handle_client(int conn_fd){
             //Send back to client OK on successor NOT_FOUND on failure
             //printf("Client says PUT\n");
             
-            char *key = strtok(NULL, " ");
-            char *value = strtok(NULL, " ");
+            char *key = strtok_r(NULL, " ", &saveptr);
+            char *value = strtok_r(NULL, " ", &saveptr);
 
             if(!key || !value){
                 write(conn_fd, "ERROR: Malformed PUT\n", 21);
@@ -267,7 +154,7 @@ void handle_client(int conn_fd){
             //Send back to client NOT_FOUND on failure
             //printf("Client says GET: \n");
 
-            char *key = strtok(NULL, " ");
+            char *key = strtok_r(NULL, " ", &saveptr);
 
             if(!key){
                 write(conn_fd, "ERROR: Malformed GET\n", 22);
@@ -290,7 +177,7 @@ void handle_client(int conn_fd){
             //Send back to client OK or NOT_FOUND
             //printf("Client says DEL: \n");
 
-            char *key = strtok(NULL, " ");
+            char *key = strtok_r(NULL, " ", &saveptr);
 
             if(!key){
                 write(conn_fd, "ERROR: Malformed DEL\n", 22);
@@ -358,6 +245,9 @@ int main(int argc, char **argv) {
     stats.active_conns = 0;
     stats.start_time = time(NULL);
 
+    //Initialize Queue
+    InitializeQueue(&fifoQueue, 2 * num_workers);
+
     if (port <= 0 || port > 65535 || num_workers < 1 ||
         num_buckets < 1 || sweeper_ms <= 0) {
         usage(argv[0]);
@@ -383,14 +273,19 @@ int main(int argc, char **argv) {
         "(workers=%d, buckets=%d, sweeper=%dms)\n",
         port, num_workers, num_buckets, sweeper_ms);
 
+
+    pthread_t workers[num_workers];
+    for(int i = 0; i < num_workers; i++){
+        //create thread
+        if(pthread_create(&workers[i], NULL, workerFunction, NULL) != 0){
+            printf("pthread create\n");
+            return 1;
+        }
+
+        //add thread to queue
+    }
+
     /* ================================================================
-     * TODO (Stage 1): Sequential accept loop.
-     *   while (!g_shutdown) {
-     *       int conn = accept(listen_fd, NULL, NULL);
-     *       if (conn < 0) { ...handle EINTR on signal, else perror... }
-     *       handle_client(conn);
-     *       close(conn);
-     *   }
      *
      * TODO (Stage 2): Initialize work queue + spawn worker threads.
      *                 The accept loop now enqueues conn fds instead of
@@ -418,21 +313,34 @@ int main(int argc, char **argv) {
                 perror("Error - accept\n");
                 break;
             }
-        }
+        }       
 
         if(conn >= 0){
-            printf("Client is connected\n");
-            stats.active_conns++;
-            handle_client(conn);
-            stats.active_conns--;
-            close(conn);
-            printf("Client is disconnected\n");
+            printf("Client is connected, enqueing fd=%d\n", conn);
+            enqueue(&fifoQueue, conn);                                              
+            //stats.active_conns++;
+            //enqueue(&fifoQueue, conn);
+            //stats.active_conns--;
+            //close(conn);
+            //enqueue(&fifoQueue, conn);
+            //printf("Client is disconnected\n");
         }
 
         printf("Restarting loop\n");
      }
 
     close(listen_fd);
+
+    for(int i = 0 ; i < num_workers; i++){
+        enqueue(&fifoQueue, -1);
+    }
+
+    for(int i = 0; i < num_workers; i++){
+        pthread_join(workers[i], NULL);
+    }
+
     kv_free(hashTable);
+    queueFree(&fifoQueue);
+
     return 0;
 }

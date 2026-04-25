@@ -8,6 +8,7 @@
 Stage 1 has been completed and tested
 
 ### Stage 2 - Thread Pool and Bounded Work Queue
+Stage 2 has been completed
 
 ### Stage 3 - Reader-Writer Locking
 
