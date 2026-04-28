@@ -8,6 +8,7 @@
  */
 #ifndef KV_H
 #define KV_H
+#define _POSIX_C_SOURCE 200809L
 
 #include <stddef.h>
 #include <stdint.h>
@@ -69,6 +70,7 @@ typedef struct kv_node {
 typedef struct kv_table {
     kv_node_t **buckets;
     int num_buckets;
+    pthread_rwlock_t lock;
 } kv_table_t;
 
 /* -------- Function prototypes you will likely want ---------------------- */

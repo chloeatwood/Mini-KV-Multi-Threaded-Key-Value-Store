@@ -19,6 +19,7 @@ static volatile sig_atomic_t g_shutdown = 0;
 static stats_t stats;
 static kv_table_t *hashTable;
 static queue_t fifoQueue;
+pthread_mutex_t stats_lock;
 
 static void sigint_handler(int sig) {
     (void)sig;
@@ -82,9 +83,13 @@ void *workerFunction(void *arg){
             break;
         }
 
+        pthread_mutex_lock(&stats_lock);
         stats.active_conns++;
+        pthread_mutex_unlock(&stats_lock);
         handle_client(conn_fd);
+        pthread_mutex_lock(&stats_lock);
         stats.active_conns--;
+        pthread_mutex_unlock(&stats_lock);
         close(conn_fd);
     }
 
@@ -124,6 +129,8 @@ void handle_client(int conn_fd){
         }else if(strncmp(cmd, "PUT", strlen("PUT")) == 0){
             //Send back to client OK on successor NOT_FOUND on failure
             //printf("Client says PUT\n");
+
+            //Write Functionality
             
             char *key = strtok_r(NULL, " ", &saveptr);
             char *value = strtok_r(NULL, " ", &saveptr);
@@ -137,12 +144,16 @@ void handle_client(int conn_fd){
 
             if(result == 1){
                 //new key inserted so increment keys and puts
+                pthread_mutex_lock(&stats_lock);
                 stats.keys++;
                 stats.puts++;
+                pthread_mutex_unlock(&stats_lock);
                 write(conn_fd, RESP_OK, strlen(RESP_OK));
             }else if(result == 0){
                 //Updated already existing key so only increment puts
+                pthread_mutex_lock(&stats_lock);
                 stats.puts++;
+                pthread_mutex_unlock(&stats_lock);
                 write(conn_fd, RESP_OK, strlen(RESP_OK));
             }else{
                 //Twas an error. Don't increment anything
@@ -153,6 +164,8 @@ void handle_client(int conn_fd){
             //Send back to client VALUE ...
             //Send back to client NOT_FOUND on failure
             //printf("Client says GET: \n");
+
+            //READ functionality
 
             char *key = strtok_r(NULL, " ", &saveptr);
 
@@ -166,16 +179,24 @@ void handle_client(int conn_fd){
             if(value){
                 char response[512];
                 snprintf(response, sizeof(response), "VALUE %s\n", value);
+                free(value);
+                pthread_mutex_lock(&stats_lock);
                 stats.hits++;
+                pthread_mutex_unlock(&stats_lock);
                 write(conn_fd, response, strlen(response));
             }else{
+                pthread_mutex_lock(&stats_lock);
                 stats.misses++;
+                pthread_mutex_unlock(&stats_lock);
                 write(conn_fd, RESP_NOTFOUND, strlen(RESP_NOTFOUND));
             }
 
         }else if(strncmp(cmd, "DEL", strlen("DEL")) == 0){
             //Send back to client OK or NOT_FOUND
             //printf("Client says DEL: \n");
+
+
+            //WRITE functionality
 
             char *key = strtok_r(NULL, " ", &saveptr);
 
@@ -185,8 +206,10 @@ void handle_client(int conn_fd){
             }
 
             if(kv_del(hashTable, key) == 0){
+                pthread_mutex_lock(&stats_lock);
                 stats.dels++;
                 stats.keys--;
+                pthread_mutex_unlock(&stats_lock);
                 write(conn_fd, RESP_OK, strlen(RESP_OK));
             }else{
                 write(conn_fd, RESP_NOTFOUND, strlen(RESP_NOTFOUND));
@@ -196,20 +219,27 @@ void handle_client(int conn_fd){
             //Send back to client STATS key=2 hits=1 misses=1 puts=2...
             //printf("Client says STATS: \n");
 
+            //MUST UPDATE MULTI-THREAD SAFE
+
             time_t currentTime = time(NULL);
             int uptime = (int)(currentTime - stats.start_time);
 
             char response[512];
 
+            int keys, hits, misses, puts, dels, active;
+
+            pthread_mutex_lock(&stats_lock);
+            keys = stats.keys;
+            hits = stats.hits;
+            misses = stats.misses;
+            puts = stats.puts;
+            dels = stats.dels;
+            active = stats.active_conns;
+            pthread_mutex_unlock(&stats_lock);
+
             snprintf(response, sizeof(response),
                 "STATS keys=%d hits=%d misses=%d puts=%d dels=%d active_conns=%d uptime_s=%d\n",
-                stats.keys,
-                stats.hits,
-                stats.misses,
-                stats.puts,
-                stats.dels,
-                stats.active_conns,
-                uptime
+                keys, hits, misses, puts, dels, active, uptime
             );
 
             write(conn_fd, response, strlen(response));
@@ -237,6 +267,7 @@ int main(int argc, char **argv) {
     hashTable = malloc(sizeof(kv_table_t));
     hashTable->num_buckets = num_buckets;
     hashTable->buckets = calloc(num_buckets, sizeof(kv_node_t *));
+    pthread_rwlock_init(&hashTable->lock, NULL);
 
     //Initializing STATS
     stats.keys = 0;
@@ -246,6 +277,9 @@ int main(int argc, char **argv) {
     stats.dels = 0;
     stats.active_conns = 0;
     stats.start_time = time(NULL);
+
+    //STATS lock
+    pthread_mutex_init(&stats_lock, NULL);
 
     //Initialize Queue
     InitializeQueue(&fifoQueue, 2 * num_workers);
