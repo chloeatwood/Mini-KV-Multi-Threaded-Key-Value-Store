@@ -64,13 +64,15 @@ typedef struct {
 typedef struct kv_node {
     char *key;
     char *value;
+    time_t *expiration_time;
+    time_t *put_time;
     struct kv_node *next;
 } kv_node_t;
 
 typedef struct kv_table {
     kv_node_t **buckets;
     int num_buckets;
-    pthread_rwlock_t lock;
+    pthread_rwlock_t *bucket_locks; //array of size num_buckets
 } kv_table_t;
 
 /* -------- Function prototypes you will likely want ---------------------- */
@@ -87,7 +89,7 @@ void handle_client(int conn_fd);        /* loop: read line, parse, reply */
 /* int  kv_put(const char *key, const char *val, int ttl_seconds); */
 /* int  kv_del(const char *key); */
 
-int kv_put(kv_table_t *t, const char *key, const char *value);
+int kv_put(kv_table_t *t, const char *key, const char *value, char *tll);
 char *kv_get(kv_table_t *t, const char *key);
 int kv_del(kv_table_t *t, const char *key);
 void kv_free(kv_table_t *t);

@@ -19,6 +19,7 @@ static volatile sig_atomic_t g_shutdown = 0;
 static stats_t stats;
 static kv_table_t *hashTable;
 static queue_t fifoQueue;
+static int sweeper_interval_ms = 100;
 pthread_mutex_t stats_lock;
 
 static void sigint_handler(int sig) {
@@ -93,6 +94,52 @@ void *workerFunction(void *arg){
         close(conn_fd);
     }
 
+    return;
+}
+
+void *sweeper_thread_function(void *arg) {
+    int interval_ms = *(int *)arg;
+    
+    while (!g_shutdown) {
+        // Sleep first
+        struct timespec ts = { 
+            interval_ms / 1000, 
+            (interval_ms % 1000) * 1000000L 
+        };
+        nanosleep(&ts, NULL);
+
+        // Scan one bucket at a time, releasing lock between each
+        for (int i = 0; i < hashTable->num_buckets; i++) {
+            pthread_rwlock_wrlock(&hashTable->bucket_locks[i]);  // per-bucket lock
+
+            kv_node_t *current = hashTable->buckets[i];
+            kv_node_t *prev = NULL;
+            time_t now = time(NULL);
+
+            while (current) {
+                kv_node_t *next = current->next;
+                if (current->expiration_time != 0 && current->expiration_time <= now) {
+                    if (prev == NULL)
+                        hashTable->buckets[i] = next;
+                    else
+                        prev->next = next;
+
+                    free(current->key);
+                    free(current->value);
+                    free(current);
+
+                    pthread_mutex_lock(&stats_lock);
+                    stats.keys--;
+                    pthread_mutex_unlock(&stats_lock);
+                } else {
+                    prev = current;
+                }
+                current = next;
+            }
+
+            pthread_rwlock_unlock(&hashTable->bucket_locks[i]);
+        }
+    }
     return NULL;
 }
 
@@ -125,6 +172,7 @@ void handle_client(int conn_fd){
 
         if(strcmp(cmd, "QUIT") == 0){
             //Send back to client BYE
+            write(conn_fd, RESP_BYE, strlen(RESP_BYE));
             break;
         }else if(strncmp(cmd, "PUT", strlen("PUT")) == 0){
             //Send back to client OK on successor NOT_FOUND on failure
@@ -134,13 +182,20 @@ void handle_client(int conn_fd){
             
             char *key = strtok_r(NULL, " ", &saveptr);
             char *value = strtok_r(NULL, " ", &saveptr);
+            char *ttl = strtok_r(NULL, " ", &saveptr);
+
+            //printf("TTL: %s\n", ttl);
 
             if(!key || !value){
                 write(conn_fd, "ERROR: Malformed PUT\n", 21);
                 continue;
             }
 
-            int result = kv_put(hashTable, key, value);
+            if(!ttl){
+                ttl = NULL;
+            }
+
+            int result = kv_put(hashTable, key, value, ttl);
 
             if(result == 1){
                 //new key inserted so increment keys and puts
@@ -267,7 +322,9 @@ int main(int argc, char **argv) {
     hashTable = malloc(sizeof(kv_table_t));
     hashTable->num_buckets = num_buckets;
     hashTable->buckets = calloc(num_buckets, sizeof(kv_node_t *));
-    pthread_rwlock_init(&hashTable->lock, NULL);
+    hashTable->bucket_locks = malloc(num_buckets * sizeof(pthread_rwlock_t));
+    for (int i = 0; i < num_buckets; i++)
+        pthread_rwlock_init(&hashTable->bucket_locks[i], NULL);
 
     //Initializing STATS
     stats.keys = 0;
@@ -318,7 +375,12 @@ int main(int argc, char **argv) {
             return 1;
         }
 
-        //add thread to queue
+    }
+
+    pthread_t sweeper_thread;
+    if(pthread_create(&sweeper_thread, NULL, sweeper_thread_function, &sweeper_ms) != 0){
+        printf("sweeper thread creation failed\n");
+        return 1;
     }
 
     /* ================================================================
@@ -374,6 +436,8 @@ int main(int argc, char **argv) {
     for(int i = 0; i < num_workers; i++){
         pthread_join(workers[i], NULL);
     }
+
+    pthread_join(sweeper_thread, NULL);
 
     kv_free(hashTable);
     queueFree(&fifoQueue);
