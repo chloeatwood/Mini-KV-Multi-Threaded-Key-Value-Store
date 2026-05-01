@@ -64,8 +64,8 @@ typedef struct {
 typedef struct kv_node {
     char *key;
     char *value;
-    time_t *expiration_time;
-    time_t *put_time;
+    time_t expiration_time;
+    time_t put_time;
     struct kv_node *next;
 } kv_node_t;
 

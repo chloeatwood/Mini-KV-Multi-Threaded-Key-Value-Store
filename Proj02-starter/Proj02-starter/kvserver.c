@@ -12,6 +12,7 @@
 
 #include "kv.h"
 #include "queue.h"
+#include "wal.h"
 
 /* -------- Globals ------------------------------------------------------- */
 
@@ -19,7 +20,6 @@ static volatile sig_atomic_t g_shutdown = 0;
 static stats_t stats;
 static kv_table_t *hashTable;
 static queue_t fifoQueue;
-static int sweeper_interval_ms = 100;
 pthread_mutex_t stats_lock;
 
 static void sigint_handler(int sig) {
@@ -94,7 +94,7 @@ void *workerFunction(void *arg){
         close(conn_fd);
     }
 
-    return;
+    return NULL;
 }
 
 void *sweeper_thread_function(void *arg) {
@@ -107,6 +107,10 @@ void *sweeper_thread_function(void *arg) {
             (interval_ms % 1000) * 1000000L 
         };
         nanosleep(&ts, NULL);
+
+        if(g_shutdown){
+            break;
+        }
 
         // Scan one bucket at a time, releasing lock between each
         for (int i = 0; i < hashTable->num_buckets; i++) {
@@ -195,9 +199,13 @@ void handle_client(int conn_fd){
                 ttl = NULL;
             }
 
+            time_t now = time(NULL);
+            int ttl_int = ttl ? atoi(ttl) : 0;
+
             int result = kv_put(hashTable, key, value, ttl);
 
             if(result == 1){
+                wal_append_put(key, value, ttl_int, now);
                 //new key inserted so increment keys and puts
                 pthread_mutex_lock(&stats_lock);
                 stats.keys++;
@@ -205,6 +213,7 @@ void handle_client(int conn_fd){
                 pthread_mutex_unlock(&stats_lock);
                 write(conn_fd, RESP_OK, strlen(RESP_OK));
             }else if(result == 0){
+                wal_append_put(key, value, ttl_int, now);
                 //Updated already existing key so only increment puts
                 pthread_mutex_lock(&stats_lock);
                 stats.puts++;
@@ -261,6 +270,8 @@ void handle_client(int conn_fd){
             }
 
             if(kv_del(hashTable, key) == 0){
+                wal_append_del(key);
+
                 pthread_mutex_lock(&stats_lock);
                 stats.dels++;
                 stats.keys--;
@@ -340,6 +351,31 @@ int main(int argc, char **argv) {
 
     //Initialize Queue
     InitializeQueue(&fifoQueue, 2 * num_workers);
+
+    //Initialize WAL
+    const char *wal_path = "kv.wal";
+
+    /* Replay existing log to rebuild state */
+    if (wal_replay(wal_path, hashTable) < 0) {
+        fprintf(stderr, "Failed to replay WAL\n");
+        return 1;
+    }
+
+    int count = 0;
+    for (int i = 0; i < hashTable->num_buckets; i++) {
+        kv_node_t *cur = hashTable->buckets[i];
+        while (cur) {
+            count++;
+            cur = cur->next;
+        }
+    }
+    stats.keys = count;
+
+    /* Open WAL for appending */
+    if (wal_open(wal_path) < 0) {
+        fprintf(stderr, "Failed to open WAL\n");
+        return 1;
+    }
 
     if (port <= 0 || port > 65535 || num_workers < 1 ||
         num_buckets < 1 || sweeper_ms <= 0) {
@@ -441,6 +477,8 @@ int main(int argc, char **argv) {
 
     kv_free(hashTable);
     queueFree(&fifoQueue);
+
+    wal_close();
 
     return 0;
 }

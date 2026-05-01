@@ -78,17 +78,36 @@ char *kv_get(kv_table_t *t, const char *key) {
     int index = h % t->num_buckets;
 
     pthread_rwlock_rdlock(&t->bucket_locks[index]);
-
     kv_node_t *current = t->buckets[index];
+
     while (current) {
         if (strcmp(current->key, key) == 0) {
             time_t now = time(NULL);
-            if (current->expiration_time != 0 && 
-                current->expiration_time <= now) {
+            if (current->expiration_time != 0 && current->expiration_time <= now) {
+                // Upgrade to write lock to delete inline
                 pthread_rwlock_unlock(&t->bucket_locks[index]);
-                kv_del(t, key);
+                pthread_rwlock_wrlock(&t->bucket_locks[index]);
+
+                // Re-scan after re-locking (node may have been deleted by sweeper)
+                kv_node_t *cur2 = t->buckets[index];
+                kv_node_t *prev = NULL;
+                while (cur2) {
+                    if (strcmp(cur2->key, key) == 0) {
+                        if (prev) prev->next = cur2->next;
+                        else t->buckets[index] = cur2->next;
+                        free(cur2->key);
+                        free(cur2->value);
+                        free(cur2);
+                        break;
+                    }
+                    prev = cur2;
+                    cur2 = cur2->next;
+                }
+
+                pthread_rwlock_unlock(&t->bucket_locks[index]);
                 return NULL;
             }
+
             char *result = strdup(current->value);
             pthread_rwlock_unlock(&t->bucket_locks[index]);
             return result;
@@ -99,6 +118,8 @@ char *kv_get(kv_table_t *t, const char *key) {
     pthread_rwlock_unlock(&t->bucket_locks[index]);
     return NULL;
 }
+
+
 /*delete function*/
 int kv_del(kv_table_t *t, const char *key) {
     unsigned long h = hashFunc(key);
