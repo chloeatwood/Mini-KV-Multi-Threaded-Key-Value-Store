@@ -37,6 +37,46 @@ Terminal 4) printf "GET stable\nQUIT\n" | nc localhost 9000
 Stage 4 has been completed and tested. A background sweeper thread periodically scans all buckets and evicts expired keys. TTL expiry is also enforced lazily on GET. STATS reports live counters protected by a mutex.
 
 ### Bonus Stage - Persistence
+The bonus stage has been completed and tested. The server uses a write-ahead log (WAL) to persist all successful PUT and DEL operations so that state can be recovered after a restart.
+
+The WAL is implemented as an append-only file (`kv.wal`). Each successful PUT or DEL operation is written to the log before responding to the client. A global mutex (`wal_lock`) ensures that multiple worker threads append to the log safely without interleaving writes. This guarantees that all acknowledged operations are durable.
+
+#### Log Format:
+- `PUT <key> <value> <ttl> <put_time>`
+- `DEL <key>`
+
+The `put_time` is stored as a Unix timestamp so TTL expiration can be correctly recomputed during replay.
+
+#### Replay Behavior:
+On server startup, the WAL is replayed before accepting connections. Each entry is processed in order:
+- PUT operations restore key-value pairs.
+- DEL operations remove keys.
+- Expired entries (based on `put_time + ttl`) are skipped.
+- Non-expired entries are restored with a recomputed remaining TTL.
+
+After replay, the total number of keys is recomputed and stored in `stats.keys`.
+
+#### Testing Method:
+
+Terminal 1: ./kvserver 9000 4 128
+
+Terminal 2: printf "PUT a 1\nPUT b 2 5\nDEL a\nQUIT\n" | nc localhost 9000
+
+(Stop server)
+
+Terminal 1: ./kvserver 9000 4 128 
+
+Terminal 2: printf "GET a\nGET b\nQUIT\n" | nc localhost 9000
+
+
+Expected:
+- `GET a` → `NOT_FOUND`  
+- `GET b` → `VALUE 2` (if TTL not expired)
+
+#### Limitations:
+- The WAL file grows indefinitely (no compaction).
+- No `fsync()` is used, so some recent writes may be lost on a crash.
+- Replay time increases as the log grows.
 
 ## Design Questions
 
